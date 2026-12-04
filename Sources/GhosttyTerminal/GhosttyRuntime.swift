@@ -203,14 +203,11 @@ public final class GhosttyRuntime {
 enum GhosttyConfigText {
     static func make(theme: GhosttyTheme) -> String {
         var lines = [
-            // xterm 시절 실제로 보이던 글꼴. terminal.html의 목록은 D2Coding이 먼저였지만,
-            // WebKit은 사용자가 설치한 글꼴(~/Library/Fonts)을 웹 콘텐츠에 보이지 않아 실제로는
-            // Menlo와 시스템 한글 글꼴로 그려졌다(10/31 WKWebView 글자 폭 실측). 그 목록을 그대로
-            // 옮겼더니 D2Coding이 나와 "눈이 아프다"는 평(10/31) — 내장 D2Coding을 철회했던 이유와 같다.
             "font-family = Menlo",
-            // 한글 자동 선택은 설치된 글꼴에 따라 달라진다. 음절과 자모만 매핑하면 Ghostty가
-            // Apple SD Gothic Neo에도 대체 글꼴 크기 보정을 적용해 Menlo 두 칸에 맞춘다.
-            "font-codepoint-map = U+1100-U+11FF,U+3130-U+318F,U+A960-U+A97F,U+AC00-U+D7A3,U+D7B0-U+D7FF,U+FFA0-U+FFDC=Apple SD Gothic Neo",
+            // Ghostty가 이 맥에서 고르는 D2Coding에는 조합용 자모가 없다. 분해된 한글이
+            // PCMyungjo로 바뀌지 않도록 그 자모에만 Apple SD Gothic Neo를 쓴다.
+            "font-codepoint-map = U+3130-U+318F,U+AC00-U+D7A3,U+FFA0-U+FFDC=D2Coding",
+            "font-codepoint-map = U+1100-U+11FF,U+A960-U+A97F,U+D7B0-U+D7FF=Apple SD Gothic Neo",
             "font-size = 13",
             // xterm(WebKit)은 글자를 다듬어 굵게 그렸다. Ghostty 기본은 다듬기가 꺼져 있어 같은 Menlo 13이 잉크가
             // 25% 적었다(10/31 실측: 웹뷰 1,403,583 vs 1,053,623, thicken을 켜면 1,403,449) — "너무 얇다"는 평.
