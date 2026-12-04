@@ -142,6 +142,7 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         }
         if window != nil {
             updateOcclusion()
+            syncDisplay()
             syncFocus()
         }
         let queued = pendingInput
@@ -439,9 +440,18 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
                     [weak self] _ in self?.syncFocus()
                 })
             }
+            // 엔진의 프레임 시계는 이 창이 있는 화면을 따른다(syncDisplay). 다른 화면으로 옮기거나 화면 구성이 바뀌면
+            // 다시 알린다.
+            for (name, object) in [(NSWindow.didChangeScreenNotification, window as AnyObject?),
+                                   (NSApplication.didChangeScreenParametersNotification, nil)] {
+                keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
+                    [weak self] _ in self?.syncDisplay()
+                })
+            }
         }
         guard surface != nil else { startIfSized(); return }
         updateOcclusion()
+        syncDisplay()
         if window != nil { viewDidChangeBackingProperties() }
         syncFocus()
     }
