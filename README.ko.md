@@ -37,7 +37,7 @@ brew install zig   # 0.17
 sh scripts/build-ghostty.sh
 ```
 
-Ghostty 커밋 `ae0dc1b`를 `~/.cache/sm-ghostty`에 받아 `scripts/ghostty-patches/`의 패치 넷(조용한 `login`, 포커스 없는 패널의 커서 숨김, 두 칸 글자 가운데 정렬, 그리고 입력기가 확정한 글자를 프로그램이 받아 그릴 때까지 화면에 잡아 두기 — 한글을 칠 때 음절이나 띄어쓰기마다 깜빡이지 않게)을 얹고 `Frameworks/GhosttyKit.xcframework`를 만듭니다. 이 폴더가 있으면 패키지는 내려받은 것 대신 이것을 씁니다.
+Ghostty 커밋 `ae0dc1b`를 `~/.cache/sm-ghostty`에 받아 `scripts/ghostty-patches/`의 패치 다섯(조용한 `login`, 포커스 없는 패널의 커서 숨김, 두 칸 글자 가운데 정렬, 입력기가 확정한 글자를 프로그램이 받아 그릴 때까지 화면에 잡아 두기 — 한글을 칠 때 음절이나 띄어쓰기마다 깜빡이지 않게, 그리고 출력이 화면 주사율보다 빨리 쏟아질 때만 화면 동기에 맞추고 평소에는 준비된 프레임을 바로 그리기 — 친 글자가 20~30ms가 아니라 2~3ms 만에 보이게)을 얹고 `Frameworks/GhosttyKit.xcframework`를 만듭니다. 이 폴더가 있으면 패키지는 내려받은 것 대신 이것을 씁니다.
 
 ## 라이선스
 

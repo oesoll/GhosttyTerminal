@@ -1,0 +1,117 @@
+diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
+index 19d43f5..08e80a2 100644
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -527,8 +527,10 @@ fn drawNowCallback(
+         return .rearm;
+     };
+ 
+-    // Draw immediately
++    // Draw immediately. Only the display link notifies `draw_now`, so
++    // this is also where the renderer learns that the link has ticked.
+     const t = self_.?;
++    t.renderer.displayLinkTicked();
+     t.drawFrame(true);
+ 
+     return .rearm;
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index 764737b..5dec6bf 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -238,6 +238,31 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         display_link: if (DisplayLink != void) ?*DisplayLink else void =
+             if (DisplayLink != void) null else {},
+ 
++        /// True while the display link paces drawing. It only does so
++        /// while the terminal rebuilds more frames than the display can
++        /// show. Otherwise a frame is drawn as soon as it is ready, even
++        /// though the link is running. Render thread only.
++        ///
++        /// A parked link takes one to two refresh intervals to deliver
++        /// its first callback after it is started. Holding frames for
++        /// that callback delayed the echo of every key press. The key
++        /// queues a render of its own, which draws at once and starts
++        /// the link. The program's echo arrives a fraction of a
++        /// millisecond later, after the link has started but before it
++        /// has ticked. On a 60 Hz display the echo showed 20 to 30 ms
++        /// after the key instead of 2 to 3 ms.
++        display_link_paced: bool = false,
++
++        /// True if a frame was rebuilt during the refresh interval that
++        /// ended with the last tick. The link keeps running through one
++        /// idle interval before it is parked, so the next tick can tell
++        /// whether drawing needs to be paced. Render thread only.
++        display_link_busy: bool = false,
++
++        /// Frames rebuilt since the display link last ticked. Render
++        /// thread only.
++        rebuilds_since_tick: u32 = 0,
++
+         /// Health of the most recently completed frame.
+         health: std.atomic.Value(Health) = .{ .raw = .healthy },
+ 
+@@ -1182,11 +1207,27 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// This reflects the link's actual state. Right after
+         /// `syncDisplayLink` asks the link to start, this is still false
+         /// until the main thread starts it, and the render thread draws
+-        /// immediately in the meantime.
++        /// immediately in the meantime. It also stays false while the
++        /// link is running but frames are sparse enough to draw as they
++        /// come. See `display_link_paced`.
+         pub fn hasVsync(self: *const Self) bool {
+             if (comptime DisplayLink == void) return false;
+             const display_link = self.display_link orelse return false;
+-            return display_link.isRunning();
++            return display_link.isRunning() and self.display_link_paced;
++        }
++
++        /// Called on the render thread each time the display link wakes
++        /// it to draw. Decides how the coming refresh interval is drawn
++        /// from what happened in the one that just ended.
++        pub fn displayLinkTicked(self: *Self) void {
++            const rebuilds = self.rebuilds_since_tick;
++            self.rebuilds_since_tick = 0;
++            self.display_link_busy = rebuilds > 0;
++
++            // A key press and its echo are two rebuilds within the same
++            // millisecond. More than that in one interval means output
++            // is arriving faster than the display refreshes.
++            self.display_link_paced = rebuilds > 2;
+         }
+ 
+         /// Callback when the focus changes for the terminal this is rendering.
+@@ -1306,7 +1347,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 // Only vsync if we have cell or image changes or animation
+                 (self.cells_rebuilt or
+                     self.images_rebuilt or
+-                    self.animationWake() != null);
++                    self.animationWake() != null or
++                    // Keep ticking until a whole refresh interval passes
++                    // without a rebuild.
++                    self.display_link_busy);
++
++            // A link that is about to be started has not ticked yet, so
++            // it has nothing to pace by.
++            if (should_run and !display_link.isRunning()) {
++                self.display_link_paced = false;
++                self.display_link_busy = false;
++            }
+ 
+             display_link.setRunning(should_run);
+         }
+@@ -1523,6 +1574,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                         &self.terminal_state,
+                     );
+                     self.images_rebuilt = true;
++                    self.rebuilds_since_tick +|= 1;
+                 }
+ 
+                 // Get our OSC8 links we're hovering if we have a mouse.
+@@ -2915,6 +2967,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+ 
+             // Update that our cells rebuilt
+             self.cells_rebuilt = true;
++            self.rebuilds_since_tick +|= 1;
+ 
+             // Log some things
+             // log.debug("rebuildCells complete cached_runs={}", .{

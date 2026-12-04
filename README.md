@@ -55,7 +55,7 @@ brew install zig   # 0.17
 sh scripts/build-ghostty.sh
 ```
 
-This clones Ghostty at commit `ae0dc1b` into `~/.cache/sm-ghostty`, applies the four patches in `scripts/ghostty-patches/` (quiet `login`, no cursor in unfocused panes, two-cell glyphs centred, and a committed input-method text held on screen until the program echoes it, so Korean does not flicker at each syllable or space) and writes `Frameworks/GhosttyKit.xcframework`. When that folder exists the package uses it instead of the download.
+This clones Ghostty at commit `ae0dc1b` into `~/.cache/sm-ghostty`, applies the five patches in `scripts/ghostty-patches/` (quiet `login`, no cursor in unfocused panes, two-cell glyphs centred, a committed input-method text held on screen until the program echoes it, so Korean does not flicker at each syllable or space, and frames drawn as soon as they are ready unless output outruns the display, so a typed key shows in 2 to 3 ms instead of 20 to 30) and writes `Frameworks/GhosttyKit.xcframework`. When that folder exists the package uses it instead of the download.
 
 ## Licence
 
