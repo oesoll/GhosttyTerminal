@@ -296,6 +296,21 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         return lines.suffix(max(1, lastLines)).joined(separator: "\n")
     }
 
+    /// Reads only the currently visible active viewport (never scrollback). Used by stage settle polling.
+    func readActiveText() -> String? {
+        guard let surface else { return nil }
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+            rectangle: false)
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        return text.text.map {
+            String(decoding: UnsafeRawBufferPointer(start: $0, count: Int(text.text_len)), as: UTF8.self)
+        } ?? ""
+    }
+
     /// 글자를 붙여 넣는다(테스트와 CLI용). 붙여넣기라 셸이 바로 실행하지 않는다 — 실행은 `pressReturn`.
     public func sendText(_ text: String) {
         if surface == nil, pendingLaunch != nil { pendingInput.append { [weak self] in self?.sendText(text) }; return }
@@ -639,13 +654,20 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         imeCommands = []
         defer { keyTextAccumulator = nil; imeCommands = nil }
         let markedTextBefore = markedText.length > 0
-        let layoutBefore: String? = markedTextBefore ? nil : Self.keyboardLayoutID
+        // Avoid calling Carbon TIS twice on every normal typing key; only check keys that can switch input sources.
+        let maySwitchLayout = !markedTextBefore && (
+            !event.modifierFlags.isDisjoint(with: [.control, .option, .command])
+            || event.keyCode == 0x39
+            || event.keyCode == 102 || event.keyCode == 104
+            || (event.characters?.isEmpty ?? true)
+        )
+        let layoutBefore: String? = maySwitchLayout ? Self.keyboardLayoutID : nil
         lastPerformKeyEvent = nil
 
         interpretKeyEvents([translationEvent])
 
         // 입력기가 키를 가져가 자판을 바꿨으면 터미널로 보내지 않는다.
-        if !markedTextBefore && layoutBefore != Self.keyboardLayoutID { return }
+        if maySwitchLayout && layoutBefore != Self.keyboardLayoutID { return }
 
         let composing = markedText.length > 0 || markedTextBefore
 

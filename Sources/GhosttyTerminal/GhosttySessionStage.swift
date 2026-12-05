@@ -31,6 +31,18 @@ public final class GhosttySessionStage: NSView {
     public private(set) var isCovered = false
     public private(set) var look: Look = .clear
 
+    /// Whether this stage is visible on screen. Propagates occlusion to `live` and `scene` so hidden stacked tabs stop GPU rendering.
+    public var isShown = true {
+        didSet {
+            guard isShown != oldValue else { return }
+            live?.isShown = isShown
+            scene?.isShown = isShown
+            if isCovered && look == .waking {
+                if isShown { glow.seepIn(animated: false) } else { glow.pause() }
+            }
+        }
+    }
+
     /// 쉬는 막(`.dimmed`) 아래에서 친 키마다. 멈춘 세션은 이것을 신호로 깨운다(키는 버리지 않고 걷힐 때 넘긴다).
     public var onKeyWhileResting: (() -> Void)?
     /// 걷어 낸 뒤(새 표면이 키를 받기 시작한 뒤).
@@ -204,9 +216,9 @@ public final class GhosttySessionStage: NSView {
             MainActor.assumeIsolated {
                 guard let self, let live = self.live else { return }
                 let now = Date()
-                let text = live.readText(lastLines: 400)
+                let text = live.readActiveText()
                 if text != lastText { lastText = text; lastChange = now }
-                let hasOutput = text?.isEmpty == false
+                let hasOutput = text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 if hasOutput, firstOutput == nil { firstOutput = now }
                 let settled = hasOutput && now.timeIntervalSince(lastChange) >= quiet
                 let tooLong = firstOutput.map { now.timeIntervalSince($0) >= limit } ?? false
@@ -288,7 +300,7 @@ public final class GhosttySessionStage: NSView {
         self.look = look
         veil.isHidden = false
         shield.isHidden = false
-        if let scene { scene.alphaValue = 1; scene.isShown = true; setVisible(scene, true) }
+        if let scene { scene.alphaValue = 1; scene.isShown = isShown; setVisible(scene, true) }
         addSubview(veil, positioned: .above, relativeTo: nil)
         addSubview(glow, positioned: .above, relativeTo: nil)
         addSubview(shield, positioned: .above, relativeTo: nil)
@@ -318,7 +330,7 @@ public final class GhosttySessionStage: NSView {
         let target: Float = look == .clear ? 0 : dimOpacity
         fade(layer, to: target, duration: animated ? 0.25 : 0, curve: CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1))
         // 깨는 동안: 가장자리에 강조색 빛이 맺혀 천천히 돌고, 가장자리 쪽에 옅은 점 격자가 비친다.
-        if look == .waking { glow.seepIn(animated: animated) } else { glow.withdraw(duration: animated ? 0.3 : 0) }
+        if look == .waking && isShown { glow.seepIn(animated: animated) } else { glow.withdraw(duration: animated ? 0.3 : 0) }
     }
 
     /// 지금 보이는 값에서 출발해 옮긴다 — 도중에 바뀌어도 튀지 않는다.
@@ -372,7 +384,7 @@ public final class GhosttySessionStage: NSView {
         view.frame = bounds
         view.alphaValue = 1
         setVisible(view, true)
-        view.isShown = true
+        view.isShown = isShown
         if view.superview !== self { addSubview(view, positioned: .below, relativeTo: other) }
         else { addSubview(view, positioned: .below, relativeTo: other) }
     }
@@ -508,7 +520,17 @@ private final class WakeGlow: NSView {
         turn.duration = Self.turn
         turn.repeatCount = .infinity
         turn.timingFunction = CAMediaTimingFunction(name: .linear)
+        if #available(macOS 12.0, *) {
+            turn.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+        }
         light.add(turn, forKey: "turn")
+    }
+
+    func pause() {
+        active = false
+        withdrawToken += 1
+        light.removeAllAnimations()
+        isHidden = true
     }
 
     /// 옅어진다: 지금 보이는 세기에서 0으로. 도는 것은 멈추지 않는다(멈추는 순간이 튀어 보인다).
@@ -555,7 +577,7 @@ private final class WakeGlow: NSView {
 
     private func renderIfNeeded() {
         let size = bounds.size
-        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        let scale = min(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1, 1)
         guard size.width > 1, size.height > 1 else { return }
         if let rendered, rendered.size == size, rendered.scale == scale { return }
         rendered = (size, scale)
