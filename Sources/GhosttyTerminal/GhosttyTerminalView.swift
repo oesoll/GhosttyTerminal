@@ -45,12 +45,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     /// 손쉬운 사용이 읽는 화면 글(0.5초 캐시).
     var screenCache: (text: String, at: Date)?
 
-    // A launch hint keeps hosts compatible with older GhosttyTerminal releases. Consume
-    // it here so it doesn't propagate to programs launched from inside the agent.
-    static let previewHint = "GHOSTTY_TERMINAL_AGENT_PROMPT"
-    var inputPreviewAgent: String?
-    lazy var inputPreview = PromptInputPreview(self)
-
     private var markedText = NSMutableAttributedString()
     /// keyDown 안에서만 non-nil. 그동안 IME가 확정한 글자를 모았다가 키 이벤트로 보낸다.
     private var keyTextAccumulator: [String]?
@@ -77,7 +71,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     public init(launch: Launch?, theme: GhosttyTheme, startWhenSized: Bool = false, initialSize: NSSize? = nil) {
         self.launch = launch ?? Launch(command: nil, workingDirectory: NSHomeDirectory())
         self.theme = theme
-        inputPreviewAgent = launch?.environment[Self.previewHint]
         super.init(frame: NSRect(origin: .zero, size: initialSize ?? NSSize(width: 800, height: 600)))
         Self.live.add(self)
         // 파일·글을 끌어다 놓으면 붙여 넣는다(GhosttyTerminalView+Native).
@@ -115,7 +108,7 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         config.wait_after_command = true
         config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
 
-        let keys = launch.environment.keys.filter { $0 != Self.previewHint }.sorted()
+        let keys = launch.environment.keys.sorted()
         let cKeys = keys.map { strdup($0) }
         let cValues = keys.map { strdup(launch.environment[$0] ?? "") }
         defer { (cKeys + cValues).forEach { free($0) } }
@@ -253,7 +246,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     /// CLI가 탭에 글자와 특수키를 넣는 길이다(`fine send`·`fine keys`).
     @discardableResult
     public func write(_ data: Data) -> Bool {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         if surface == nil, pendingLaunch != nil, !exited {
             pendingInput.append { [weak self] in self?.write(data) }
             return true
@@ -306,7 +298,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
 
     /// 글자를 붙여 넣는다(테스트와 CLI용). 붙여넣기라 셸이 바로 실행하지 않는다 — 실행은 `pressReturn`.
     public func sendText(_ text: String) {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         if surface == nil, pendingLaunch != nil { pendingInput.append { [weak self] in self?.sendText(text) }; return }
         guard let surface, !exited else { return }
         let length = text.utf8CString.count - 1
@@ -315,7 +306,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
 
     /// 리턴 키를 누른다.
     public func pressReturn() {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         if surface == nil, pendingLaunch != nil { pendingInput.append { [weak self] in self?.pressReturn() }; return }
         guard let surface, !exited else { return }
         var key = ghostty_input_key_s()
@@ -335,7 +325,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
 
     /// 표면을 닫는다. 자식 프로세스는 PTY가 닫히며 SIGHUP을 받는다 — 무시하는 자식은 살아남는다.
     public func terminate() {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         guard let surface else { return }
         self.surface = nil
         ghostty_surface_free(surface)
@@ -359,7 +348,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     }
 
     func childDidExit(code: Int32) {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         guard !exited else { return }
         exited = true
         onExit?(code)
@@ -505,7 +493,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     }
 
     public override func resignFirstResponder() -> Bool {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         // 조합 중에 포커스를 잃으면(탭 전환, 에이전트가 연 탭) 그 글자를 직접 확정해 이 터미널로 보낸다.
         // 입력기도 확정을 보내 주지만 키 이벤트 없이 오면(NSApp.currentEvent == nil) insertText가 버려서
         // 글자가 사라졌다(10/31 제보). 입력기에는 조합을 버리라고 해 두 번 들어가지 않게 한다.
@@ -538,7 +525,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     public override func mouseDown(with event: NSEvent) {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         if !isFocused { window?.makeFirstResponder(self) }
         sendButton(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
@@ -592,7 +578,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     public override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
 
     public override func scrollWheel(with event: NSEvent) {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         guard let surface else { return }
         var x = event.scrollingDeltaX
         var y = event.scrollingDeltaY
@@ -778,14 +763,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     private func keyAction(_ action: ghostty_input_action_e, event: NSEvent, translationEvent: NSEvent? = nil,
                            text: String? = nil, composing: Bool = false) -> Bool {
         guard let surface else { return false }
-        if inputPreviewAgent != nil, action == GHOSTTY_ACTION_PRESS || action == GHOSTTY_ACTION_REPEAT {
-            if !composing, !hasMarkedText(), event.modifierFlags.isDisjoint(with: [.control, .command, .option]),
-               let text, text.utf8.count == 1, let byte = text.utf8.first, (0x20...0x7e).contains(byte) {
-                inputPreview.append(text)
-            } else {
-                inputPreview.cancel(afterEditingCommand: true)
-            }
-        }
         var key = Self.keyEvent(event, action, translationMods: translationEvent?.modifierFlags)
         key.composing = composing
         if let text, !text.isEmpty, let first = text.unicodeScalars.first, first.value >= 0x20 {
@@ -843,7 +820,6 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     }
 
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if inputPreviewAgent != nil { inputPreview.cancel() }
         switch string {
         case let value as NSAttributedString: markedText = NSMutableAttributedString(attributedString: value)
         case let value as String: markedText = NSMutableAttributedString(string: value)

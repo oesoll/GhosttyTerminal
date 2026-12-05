@@ -8,14 +8,14 @@ import XCTest
 /// 키를 넣은 때부터 그 글자가 화면 층(IOSurface)에 올라올 때까지를 잰다. 시험이 아니라 측정이라
 /// GT_LATENCY_PROBE=1일 때만 돈다:
 ///
-///     GT_LATENCY_PROBE=1 GT_PROBE_VARIANT=direct|preview|held swift test --filter LatencyProbeTests
+///     GT_LATENCY_PROBE=1 GT_PROBE_VARIANT=direct|held swift test --filter LatencyProbeTests
 ///
-/// direct는 프로그램을 터미널에 바로, preview는 에이전트 입력 미리 그리기를 켜고, held는 peer-hold attach를
+/// direct는 프로그램을 터미널에 바로, held는 peer-hold attach를
 /// 거쳐(GT_PROBE_HOLD=peer-hold 경로) 붙인다. 시스템에 키를 쏘지 않고 뷰의 keyDown을 직접 부르며, 창은 맨 뒤에
 /// 두고 키 창으로 만들지 않는다 — 쓰고 있는 화면의 포커스와 입력을 건드리지 않는다.
 ///
 /// 프로그램은 받은 글자를 곧바로 되돌려 쓰면서 첫 칸을 켰다 껐다 한다. 층의 contents가 바뀔 때마다 그 칸의
-/// 픽셀을 읽어, "이 키의 에코가 담긴 프레임"이 언제 올라왔는지 가린다(미리 그리기 프레임과 구분된다).
+/// 픽셀을 읽어, "이 키의 에코가 담긴 프레임"이 언제 올라왔는지 가린다.
 @MainActor
 final class LatencyProbeTests: XCTestCase {
     private struct Frame { let at: UInt64; let lit: Bool }
@@ -76,8 +76,7 @@ final class LatencyProbeTests: XCTestCase {
         let size = NSSize(width: 1280, height: 320)
         let view = GhosttyTerminalView(
             launch: .init(command: command, workingDirectory: dir.path,
-                          environment: variant == "preview" ? [GhosttyTerminalView.previewHint: "codex"]
-                              : variant == "noecho" ? ["PROBE_NOECHO": "1"] : [:]),
+                          environment: variant == "noecho" ? ["PROBE_NOECHO": "1"] : [:]),
             theme: .fallback, initialSize: size)
         view.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
