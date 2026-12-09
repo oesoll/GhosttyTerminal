@@ -656,6 +656,8 @@ extension GhosttyTerminalView {
     /// 표면은 남기고 자식만 끝낸다 — 마지막 화면이 그대로 남아 멈춘 장면이 된다. 가려진 탭에서 세션을 보던
     /// `sm-session attach`를 내릴 때 쓴다(에이전트는 다른 프로세스 그룹이라 함께 끝나지 않는다).
     public func endProcess(_ signal: Int32 = SIGHUP) {
+        // 빌린 PTY: 앞 그룹은 holder의 에이전트다. 신호 대신 PTY만 놓는다.
+        if launch.adopted != nil { releaseAdoptedPTY(); return }
         guard let leader = foregroundProcessIdentifier else { return }
         kill(-leader, signal)
         kill(leader, signal)

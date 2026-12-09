@@ -19,6 +19,11 @@ git checkout -q -- .
 for patch in "$ROOT"/scripts/ghostty-patches/*.patch; do
   git apply "$patch"
 done
+# Xcode가 Metal 툴체인을 내려받아 두고도 xcrun이 못 찾는 때가 있다(12/09 Xcode 27 베타): 그 식별자를 직접 준다.
+if ! xcrun -sdk macosx metal --version >/dev/null 2>&1 && [ -z "${TOOLCHAINS:-}" ]; then
+  TOOLCHAINS=$(xcodebuild -showComponent MetalToolchain 2>/dev/null | sed -n 's/^Toolchain Identifier: //p')
+  export TOOLCHAINS
+fi
 zig build -Demit-macos-app=false -Dxcframework-target=native -Doptimize=ReleaseFast
 rm -rf "$ROOT/Frameworks/GhosttyKit.xcframework"
 mkdir -p "$ROOT/Frameworks"

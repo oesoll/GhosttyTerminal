@@ -19,11 +19,34 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         public var command: String?
         public var workingDirectory: String
         public var environment: [String: String]
+        /// 이 표면이 열지 않은 PTY. 있으면 `command`는 쓰지 않는다.
+        public var adopted: AdoptedPTY?
 
-        public init(command: String?, workingDirectory: String, environment: [String: String] = [:]) {
+        public init(command: String?, workingDirectory: String, environment: [String: String] = [:],
+                    adopted: AdoptedPTY? = nil) {
             self.command = command
             self.workingDirectory = workingDirectory
             self.environment = environment
+            self.adopted = adopted
+        }
+    }
+
+    /// 세션 층이 쥔 에이전트의 PTY 마스터를 빌려 표면이 직접 읽고 쓴다(peer-hold LEND). 키와 출력이 중계를
+    /// 거치지 않는다. 자식을 띄우지도 죽이지도 않으며, 스트림이 끝나면(에이전트 종료) `onExit`이 온다.
+    /// - `master`: 표면이 생기는 순간부터 표면 것이다(닫을 때 표면이 닫는다). holder는 제 사본을 쥐고 있어서
+    ///   표면이 닫히거나 앱이 죽어도 에이전트에게 끊김이 가지 않는다.
+    /// - `tee`: 읽은 바이트를 그대로 복사해 보내는 곳(holder의 화면 모델용). 호출자 것이다 — 표면을 닫은 뒤
+    ///   호출자가 닫는다. 쓰기가 실패하면 표면은 복사를 멈추고 반만 닫는다(shutdown).
+    /// - `screenFile`: holder가 준 지금 화면. PTY에서 읽은 것보다 먼저 그리고 지운다.
+    public struct AdoptedPTY: Equatable {
+        public var master: Int32
+        public var tee: Int32
+        public var screenFile: String?
+
+        public init(master: Int32, tee: Int32, screenFile: String?) {
+            self.master = master
+            self.tee = tee
+            self.screenFile = screenFile
         }
     }
 
@@ -32,6 +55,48 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
 
     /// 자식 프로세스가 끝났다(종료 코드). 재연결할지는 세션이 정한다.
     public var onExit: ((Int32) -> Void)?
+    /// 표면을 풀었다(읽는 스레드까지 멈춘 뒤). 빌린 PTY의 tee를 닫을 때를 안다.
+    public var onSurfaceFreed: (() -> Void)?
+    /// 빌린 PTY를 더는 읽지 않는다(놓았거나 표면을 풀었다). 이때 holder에 돌려준다(peer-hold RETURN).
+    public var onPTYReleased: (() -> Void)?
+    /// 놓은 PTY 자리에 끼운 빈 PTY의 슬레이브. 표면을 풀 때 닫는다.
+    private var releasedSlave: Int32 = -1
+
+    /// 표면의 칸·줄.
+    public var gridSize: (columns: UInt16, rows: UInt16)? {
+        guard let surface else { return nil }
+        let size = ghostty_surface_size(surface)
+        return size.columns > 0 && size.rows > 0 ? (size.columns, size.rows) : nil
+    }
+
+    /// 빌린 PTY를 놓고 표면은 마지막 화면 그대로 남긴다(가려진 탭의 장면). 표면이 읽던 fd 번호에 빈 PTY를
+    /// 덮어써(dup2) 읽는 스레드는 아무것도 받지 못하게 하고, 원래 마스터는 holder의 사본만 남는다. 신호는
+    /// 보내지 않는다 — 앞 그룹은 이 표면의 자식이 아니라 holder가 쥔 에이전트다.
+    public func releaseAdoptedPTY() {
+        guard let adopted = launch.adopted, surface != nil, releasedSlave < 0 else { return }
+        var master: Int32 = -1, slave: Int32 = -1
+        guard openpty(&master, &slave, nil, nil, nil) == 0 else { return }
+        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(slave, F_SETFD, FD_CLOEXEC)
+        guard dup2(master, adopted.master) >= 0 else { close(master); close(slave); return }
+        close(master)
+        releasedSlave = slave
+        // 놓기 직전에 읽은 배치가 화면과 사본에 마저 닿도록 잠깐 두고 돌려준다.
+        let released = onPTYReleased
+        onPTYReleased = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { released?() }
+    }
+
+    private func surfaceWasFreed() {
+        if releasedSlave >= 0 { close(releasedSlave); releasedSlave = -1 }
+        let released = onPTYReleased
+        onPTYReleased = nil
+        released?()
+        let freed = onSurfaceFreed
+        onSurfaceFreed = nil
+        freed?()
+    }
     public var onTitle: ((String) -> Void)?
     /// 셀 크기(포인트)가 정해지거나 바뀌었다. 글꼴이 표면을 만든 뒤에 정해지므로, 셀에 맞춰 자리를
     /// 잡는 호스트(Fine의 꼬리 줄 가리기)는 이것을 듣는다.
@@ -108,9 +173,14 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         config.wait_after_command = true
         config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
 
-        let keys = launch.environment.keys.sorted()
+        var environment = launch.environment
+        if let adopted = launch.adopted {
+            // 엔진 패치(scripts/ghostty-patches/zz-adopt-pty.patch)가 이 변수로 받는다.
+            environment["GHOSTTY_ADOPT_PTY"] = "\(adopted.master) \(adopted.tee)" + (adopted.screenFile.map { " " + $0 } ?? "")
+        }
+        let keys = environment.keys.sorted()
         let cKeys = keys.map { strdup($0) }
-        let cValues = keys.map { strdup(launch.environment[$0] ?? "") }
+        let cValues = keys.map { strdup(environment[$0] ?? "") }
         defer { (cKeys + cValues).forEach { free($0) } }
         var env = zip(cKeys, cValues).map { ghostty_env_var_s(key: $0, value: $1) }
 
@@ -171,7 +241,12 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     deinit {
         Self.live.remove(Unmanaged.passUnretained(self).toOpaque())
         keyObservers.forEach(NotificationCenter.default.removeObserver)
-        if let surface { ghostty_surface_free(surface) }
+        if let surface {
+            ghostty_surface_free(surface)
+            if releasedSlave >= 0 { close(releasedSlave) }
+            onPTYReleased?()
+            onSurfaceFreed?()
+        }
     }
 
     /// libghostty 콜백의 userdata(이 뷰를 retain하지 않은 포인터)를 뷰로 되돌린다. 살아 있는 뷰만 돌려준다.
@@ -343,6 +418,7 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
         guard let surface else { return }
         self.surface = nil
         ghostty_surface_free(surface)
+        surfaceWasFreed()
     }
 
     /// 표면을 닫고, 그래도 남은 자식은 SIGTERM, `grace`초 뒤 SIGKILL로 정리한다. Claude Code처럼 SIGHUP을
@@ -350,6 +426,8 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     /// `synchronously`: 앱 종료 경로 — 이 스레드에서 끝까지 기다린다.
     public func terminate(reapingAfter grace: TimeInterval, synchronously: Bool = false) {
         guard surface != nil else { return }
+        // 빌린 PTY의 앞 그룹은 holder가 쥔 에이전트다. 그것은 이 표면의 자식이 아니다.
+        if launch.adopted != nil { terminate(); return }
         var groups: [pid_t] = []
         if let foreground = foregroundProcessIdentifier {
             groups.append(foreground)
@@ -488,8 +566,14 @@ public final class GhosttyTerminalView: NSView, NSTextInputClient {
     /// 장면이 그대로 남아 있다가 다음 프레임부터 이어 그린다(빈 카드가 비치지 않는다).
     private func updateOcclusion() {
         guard let surface else { return }
-        ghostty_surface_set_occlusion(surface, window != nil && isShown)
+        let visible = window != nil && isShown
+        ghostty_surface_set_occlusion(surface, visible)
+        // 화면 밖에서 출력을 다 받은 표면(sm이 재연결 때 미리 띄운 셸)은 그려 둔 장면이 없어, 다음 출력이 올 때까지
+        // 빈 패널로 보였다(12/06). 보이게 될 때 한 장을 청한다.
+        if visible && !drawsOnScreen { ghostty_surface_refresh(surface) }
+        drawsOnScreen = visible
     }
+    private var drawsOnScreen = false
 
     private var keyObservers: [NSObjectProtocol] = []
 

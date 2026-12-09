@@ -1,0 +1,207 @@
+--- a/src/termio/Exec.zig	2026-12-09 15:28:47
++++ b/src/termio/Exec.zig	2026-12-09 15:28:47
+@@ -114,7 +114,7 @@
+         // as a special case in os/flatpak.zig) since the
+         // command is on the host.
+         .flatpak => null,
+-    } else return error.ProcessNotStarted;
++    } else if (self.subprocess.adopt != null) null else return error.ProcessNotStarted;
+     errdefer if (process) |*p| p.deinit();
+ 
+     // Track our process start time for abnormal exits
+@@ -140,7 +140,7 @@
+     const read_thread = try std.Thread.spawn(
+         .{},
+         if (builtin.target.os.tag == .windows) ReadThread.threadMainWindows else ReadThread.threadMainPosix,
+-        .{ pty_fds.read, io, pipe[0] },
++        .{ pty_fds.read, io, pipe[0], self.subprocess.adopt },
+     );
+     read_thread.setName(global.io(), "io-reader") catch {};
+ 
+@@ -584,6 +584,27 @@
+     rt_post_fork_info: Command.RtPostForkInfo,
+ };
+ 
++/// fine/seol: a pty this surface did not open — a held agent's master fd, lent by its holder (peer-hold LEND) so keys
++/// and output skip a relay. No child of ours runs on it: nothing is forked or killed, the end of the stream is the
++/// end of the "process", and what the reader takes is copied to `tee` so the holder's screen model stays current.
++/// Given as GHOSTTY_ADOPT_PTY="MASTER_FD TEE_FD [SCREEN_FILE]" in the surface's environment. The surface owns the
++/// master fd from then on; `tee` stays the app's. SCREEN_FILE (the holder's current screen) is drawn first, then
++/// deleted.
++const Adopt = struct {
++    master: posix.fd_t,
++    tee: posix.fd_t,
++    screen: ?[:0]const u8,
++};
++
++fn parseAdopt(alloc: Allocator, value: []const u8) ?Adopt {
++    var it = std.mem.tokenizeScalar(u8, value, ' ');
++    const master = std.fmt.parseInt(posix.fd_t, it.next() orelse return null, 10) catch return null;
++    const tee = std.fmt.parseInt(posix.fd_t, it.next() orelse return null, 10) catch return null;
++    const rest = std.mem.trim(u8, it.rest(), " ");
++    const screen: ?[:0]const u8 = if (rest.len > 0) (alloc.dupeSentinel(u8, rest, 0) catch null) else null;
++    return .{ .master = master, .tee = tee, .screen = screen };
++}
++
+ const Subprocess = struct {
+     const c = @import("posix_c");
+ 
+@@ -595,6 +616,7 @@
+     screen_size: renderer.ScreenSize,
+     pty: ?Pty = null,
+     process: ?Process = null,
++    adopt: ?Adopt = null,
+ 
+     rt_pre_exec_info: Command.RtPreExecInfo,
+     rt_post_fork_info: Command.RtPostForkInfo,
+@@ -867,12 +889,15 @@
+         // https://github.com/kovidgoyal/kitty/issues/1595
+         // https://github.com/ghostty-org/ghostty/discussions/7769
+         if (cwd) |pwd| try env.put("PWD", pwd);
++
++        const adopt: ?Adopt = if (env.get("GHOSTTY_ADOPT_PTY")) |v| parseAdopt(alloc, v) else null;
+ 
+         return .{
+             .arena = arena,
+             .env = env,
+             .cwd = cwd,
+             .args = args,
++            .adopt = adopt,
+ 
+             .rt_pre_exec_info = cfg.rt_pre_exec_info,
+             .rt_post_fork_info = cfg.rt_post_fork_info,
+@@ -899,6 +924,14 @@
+         write: Pty.Fd,
+     } {
+         assert(self.pty == null and self.process == null);
++
++        // An adopted pty: nothing to open or start.
++        if (comptime builtin.target.os.tag != .windows) {
++            if (self.adopt) |a| {
++                self.pty = .{ .master = a.master, .slave = -1 };
++                return .{ .read = a.master, .write = a.master };
++            }
++        }
+ 
+         // This function is funny because on POSIX systems it can
+         // fail in the forked process. This is flipped to true if
+@@ -1405,11 +1438,14 @@
+         /// remaining batches and then exits.
+         done: bool = false,
+ 
++        /// Set with `done` when the pty itself ended (EOF, HUP, EIO), not a quit signal.
++        eof: bool = false,
++
+         /// The buffer storage itself.
+         bufs: [buffer_count][buffer_capacity]u8 = undefined,
+     };
+ 
+-    fn threadMainPosix(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t) void {
++    fn threadMainPosix(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t, adopt: ?Adopt) void {
+         // Always close our end of the pipe when we exit.
+         defer _ = posix.system.close(quit);
+ 
+@@ -1438,6 +1474,24 @@
+             return;
+         }
+ 
++        // An adopted pty: the holder's current screen goes in before anything read from the pty.
++        var tee: posix.fd_t = -1;
++        if (adopt) |a| {
++            tee = a.tee;
++            if (a.screen) |path| initial: {
++                const file_fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY });
++                if (file_fd < 0) break :initial;
++                defer _ = posix.system.close(file_fd);
++                var chunk: [64 * 1024]u8 = undefined;
++                while (true) {
++                    const n = posix.read(file_fd, &chunk) catch break;
++                    if (n == 0) break;
++                    io.processOutput(chunk[0..n]);
++                }
++                _ = std.c.unlink(path.ptr);
++            }
++        }
++
+         // Shared pipeline
+         var pipeline: Pipeline = .{};
+ 
+@@ -1483,7 +1537,15 @@
+                 pipeline.mutex.lockUncancelable(global.io());
+                 defer pipeline.mutex.unlock(global.io());
+                 while (pipeline.count == 0) {
+-                    if (pipeline.done) return;
++                    if (pipeline.done) {
++                        // An adopted pty has no process to watch: its end is the end of the stream.
++                        if (adopt != null and pipeline.eof) {
++                            _ = io.surface_mailbox.push(.{
++                                .child_exited = .{ .exit_code = 0, .runtime_ms = 60_000 },
++                            }, .{ .forever = {} });
++                        }
++                        return;
++                    }
+                     pipeline.batch_ready.waitUncancelable(global.io(), &pipeline.mutex);
+                 }
+                 const slot = pipeline.tail;
+@@ -1494,6 +1556,9 @@
+             // the tail below, so it is safe to read outside the lock.
+             io.processOutput(batch);
+ 
++            // The holder's copy, after the screen has it (off the echo path).
++            if (tee >= 0) tee = copyOut(tee, batch);
++
+             {
+                 pipeline.mutex.lockUncancelable(global.io());
+                 pipeline.tail = (pipeline.tail + 1) % buffer_count;
+@@ -1672,6 +1737,7 @@
+                     error.InputOutput,
+                     => {
+                         log.info("io gather exiting", .{});
++                        markEof(pipeline);
+                         fatal = true;
+                         break :gather;
+                     },
+@@ -1727,11 +1793,34 @@
+             // read thread.
+             if (pollfds[0].revents & posix.POLL.HUP != 0) {
+                 log.info("pty fd closed, read thread exiting", .{});
++                markEof(pipeline);
+                 return;
+             }
+         }
+     }
+ 
++    fn markEof(pipeline: *Pipeline) void {
++        pipeline.mutex.lockUncancelable(global.io());
++        defer pipeline.mutex.unlock(global.io());
++        pipeline.eof = true;
++    }
++
++    /// Copy what the reader took to the holder. On any failure stop copying and half-close, so the holder knows its
++    /// model may be short; the fd itself belongs to the app. Returns the fd to keep using, or -1.
++    fn copyOut(fd: posix.fd_t, data: []const u8) posix.fd_t {
++        var rest = data;
++        while (rest.len > 0) {
++            const n = posix.system.write(fd, rest.ptr, rest.len);
++            if (n < 0) {
++                if (posix.errno(n) == .INTR) continue;
++                _ = std.c.shutdown(fd, std.c.SHUT.WR);
++                return -1;
++            }
++            rest = rest[@intCast(n)..];
++        }
++        return fd;
++    }
++
+     /// Clears the bridging flag armed before a bridge poll, closing
+     /// the window in which the parse stage writes idle wakes.
+     fn clearBridging(pipeline: *Pipeline) void {
+@@ -1775,7 +1864,7 @@
+         return true;
+     }
+ 
+-    fn threadMainWindows(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t) void {
++    fn threadMainWindows(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t, _: ?Adopt) void {
+         // Always close our end of the pipe when we exit.
+         defer _ = posix.system.close(quit);
+ 
