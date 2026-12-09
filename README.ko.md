@@ -23,7 +23,7 @@ libghostty를 그대로 쓸 때보다 더 들어 있는 것:
 Apple Silicon, macOS 14 이상.
 
 ```swift
-.package(url: "https://github.com/oesoll/GhosttyTerminal.git", from: "0.1.0")
+.package(url: "https://github.com/oesoll/GhosttyTerminal.git", from: "0.2.4")
 // 타깃 의존성:
 .product(name: "GhosttyTerminal", package: "GhosttyTerminal")
 ```

@@ -24,7 +24,7 @@ What you get beyond raw libghostty:
 Apple Silicon, macOS 14 or later.
 
 ```swift
-.package(url: "https://github.com/oesoll/GhosttyTerminal.git", from: "0.2.0")
+.package(url: "https://github.com/oesoll/GhosttyTerminal.git", from: "0.2.4")
 // target dependency:
 .product(name: "GhosttyTerminal", package: "GhosttyTerminal")
 ```

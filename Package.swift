@@ -12,8 +12,8 @@ let engine: Target = FileManager.default.fileExists(atPath: localEngine)
     ? .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework")
     : .binaryTarget(
         name: "GhosttyKit",
-        url: "https://github.com/oesoll/GhosttyTerminal/releases/download/v0.1.0/GhosttyKit.xcframework.zip",
-        checksum: "ba68fdaa7ca90cf6ae212a8f73da473cd03504becfd6d7a93b70bfd94e8d291a"
+        url: "https://github.com/oesoll/GhosttyTerminal/releases/download/v0.2.4/GhosttyKit.xcframework.zip",
+        checksum: "8f075be01ab574b0d8d712371d45e2a290439a72d66527d7e8d6cd005f01e125"
     )
 
 let package = Package(
